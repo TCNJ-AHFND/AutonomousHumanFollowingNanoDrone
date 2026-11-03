@@ -432,6 +432,37 @@ flying. The firmware for each phase, the open STM32 question, and the limits are
 [docs/gap8_transition.md](docs/gap8_transition.md). `tools/flash_nanocockpit.sh --frontnet
 [--offboard]` builds and flashes the GAP8 side.
 
+### Making PULP-Frontnet track like YOLO in your rooms
+
+The released PULP-Frontnet was trained in one lab, so in other rooms its estimates are rough and
+it always "sees" someone. `tools/train_frontnet.py` fine-tunes it with **YOLO as the teacher**:
+YOLO and the tracker label recorded frames automatically (person position, or "nobody here"), and
+PULP-Frontnet learns to match them. It also gets a fifth output, the probability that a person is in
+view. The layers and size stay the same, so it still fits the GAP8.
+
+```bash
+python detect_human.py --record recordings/room1.mp4          # 2-3 min: walk around 1-6 m away, turn, leave the view
+python tools/train_frontnet.py recordings/room1.mp4 --name webcam
+python detect_human.py --brain frontnet --frontnet-model models/Frontnet160x32_webcam.pt
+```
+
+Trained on `room1.mp4` (3.5 min, 1.6-8 m) plus the 10-30 clip (`results/frontnet_finetune/webcam.md`),
+compared with YOLO on held-out frames:
+
+| | Released | Fine-tuned | Constant guess |
+|---|---|---|---|
+| Position error, median | 2.6 m | 0.19 m | 0.94 m |
+| Position error, 95th percentile | 5.5 m | 0.72 m | 2.5 m |
+| Bearing error, median | 5.7° | 0.7° | 7.5° |
+| Distance error, median | 67 % | 5 % | 20 % |
+
+Through the whole tracker on `room1.mp4` (mostly training frames): 0.09 m median difference from
+YOLO, 0.43 m 95th percentile, the same jitter as YOLO. It still tracks a phantom person in 191 of
+the 299 frames where YOLO sees nobody: the clips had only 14 frames of a truly empty room, so the
+"nobody here" output needs more of them. Record 30-60 s of the empty room (and the room with you
+only partly in view) and train on all clips together. For the drone, record with the AI-deck
+itself (`--source aideck --record ...`, then `--camera aideck` when training).
+
 ## Wiring the commands to the Crazyflie (sketch, untested)
 
 `result.follow` gives `forward_mps` and `yaw_rate_dps` (+ = turn right). You need a Flow deck for
@@ -477,6 +508,7 @@ Tune the gains and limits in `FollowConfig` (`humanfollow/follow.py`). Defaults 
 | `humanfollow/frontnet.py`, `docs/gap8_transition.md` | PULP-Frontnet (the GAP8's network) on the laptop, onboard/shadow brains, offboard inference |
 | `humanfollow/smoothing.py` | box smoothing (One Euro), Kalman filters with outlier gate, command smoothing |
 | `humanfollow/pipeline.py` | ties it together (`HumanFollowPipeline`), reliability, dashboard |
+| `tools/train_frontnet.py` | fine-tunes PULP-Frontnet with YOLO labels from your own clips (adds "nobody here") |
 | `tools/fake_aideck.py` | AI-deck stream emulator for testing without hardware |
 | `tools/attach_jtag.ps1` | shares the Olimex JTAG programmer with WSL (run as administrator) |
 | `tools/flash_nanocockpit.sh` | flashes NanoCockpit GAP8 apps: the streamer (released, or `--full` 320×320) or PULP-Frontnet (`--frontnet [--offboard]`); `--build-only` compiles without flashing |

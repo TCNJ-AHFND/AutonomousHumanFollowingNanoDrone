@@ -22,3 +22,6 @@ results/**/*.csv
 Thumbs.db
 .vscode/
 .idea/
+
+# YOLO-labelled frames from your recordings (tools/train_frontnet.py)
+datasets/

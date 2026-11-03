@@ -37,6 +37,9 @@ def add_pipeline_args(p: argparse.ArgumentParser) -> None:
                      help="what finds the person: yolo = YOLO on the laptop; frontnet = the AI-deck's "
                           "onboard network (PULP-Frontnet) run on the laptop, to preview it; onboard = "
                           "the GAP8's own estimate from the NanoCockpit stream (see docs/gap8_transition.md)")
+    det.add_argument("--frontnet-model", default="Frontnet160x32",
+                     help="PULP-Frontnet for --brain frontnet / --shadow frontnet: Frontnet160x32, "
+                          "Frontnet160x16, or a fine-tuned .pt from tools/train_frontnet.py")
     det.add_argument("--weights", default="yolo11n.pt",
                      help="any Ultralytics detection model, e.g. yolo11s.pt for more accuracy")
     det.add_argument("--imgsz", type=int, default=640, help="network input size")
@@ -90,7 +93,7 @@ def build_pipeline(args, aideck_like: bool) -> HumanFollowPipeline:
     brain = getattr(args, "brain", "yolo")
     if brain == "frontnet":
         from humanfollow.frontnet import FrontnetDetector
-        detector = FrontnetDetector(hfov, args.person_height, device=args.device)
+        detector = FrontnetDetector(hfov, args.person_height, args.frontnet_model, args.device)
     elif brain == "onboard":
         from humanfollow.frontnet import OnboardDetector
         detector = OnboardDetector(None, hfov, args.person_height)   # source attached later
@@ -120,11 +123,11 @@ def make_shadow(args, source, hfov_deg: float):
     import math
 
     from humanfollow.frontnet import FrontnetModel, network_input, onboard_pose, pose_box
-    model = FrontnetModel(device=args.device) if args.shadow == "frontnet" else None
+    model = FrontnetModel(args.frontnet_model, args.device) if args.shadow == "frontnet" else None
 
     def estimate(frame, res):
         pose = model(network_input(frame, hfov_deg)) if model else onboard_pose(source)
-        if pose is None:
+        if pose is None or (pose.presence is not None and pose.presence < 0.5):
             return None
         g = res.gnc
         delta = math.hypot(pose.x - g.x_m, pose.y - g.y_m) if g is not None and g.valid else None

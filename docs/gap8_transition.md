@@ -44,8 +44,8 @@ Each phase has a command and a check to pass before moving on.
 | Phase | What runs where | How | Move on when |
 |---|---|---|---|
 | **0. Laptop only** (now) | webcam + YOLO on the laptop | `python detect_human.py`, `python simulate.py` | distance test and real test clips are OK (`tools/distance_test.py`, `tools/evaluate_tracking.py`) |
-| **0b. Preview the onboard network** (now) | webcam + PULP-Frontnet on the laptop | `python detect_human.py --shadow frontnet`, or `--brain frontnet` | you know how it behaves; it is not trustworthy on webcam images (see Limits) |
-| **1. AI-deck as a camera** | AI-deck streams; YOLO on the laptop | flash `bash tools/flash_nanocockpit.sh --full`; run `python detect_human.py --source aideck`. Record clips with `--record` | tracking works on the AI-deck's images |
+| **0b. Preview the onboard network** (now) | webcam + PULP-Frontnet on the laptop | `python detect_human.py --shadow frontnet`, or `--brain frontnet`; fine-tune it: `tools/train_frontnet.py` (below) | you know how it behaves; the released model is not trustworthy on webcam images (see Limits) |
+| **1. AI-deck as a camera** | AI-deck streams; YOLO on the laptop | flash `bash tools/flash_nanocockpit.sh` (160×160, the network's format); run `python detect_human.py --source aideck`. Record clips with `--record`, then `python tools/train_frontnet.py clips... --camera aideck --name deck` | tracking works on the AI-deck's images; the fine-tuned network beats the released one on held-out clips |
 | **2. Laptop brain, drone controller** | YOLO on the laptop; STM32 follow-me controller flies | flash `bash tools/flash_nanocockpit.sh --frontnet --offboard`; STM32: see Firmware; run `python detect_human.py --source aideck --offboard-control` | stable following with the laptop brain, props-off bench test first |
 | **3. Onboard brain in shadow** | PULP-Frontnet on the GAP8, control off; YOLO on the laptop for comparison | flash `bash tools/flash_nanocockpit.sh --frontnet`; keep the controller disabled; run `python detect_human.py --source aideck --shadow onboard --log-jsonl shadow.jsonl`, then `python tools/evaluate_tracking.py --from-log shadow.jsonl` | proposed: median difference < 0.3 m and 95th percentile < 0.6 m in **your** environment |
 | **4. Onboard brain flies** | everything on the drone | enable the controller; optionally watch with `python detect_human.py --source aideck --brain onboard` | the drone follows without the laptop |
@@ -108,15 +108,36 @@ it: laptop YOLO → 18 estimates received, each with its frame's Crazyflie times
 PULP-Frontnet on the laptop gives a plausible pose on NanoCockpit's real AI-deck test image
 (`inputs.hex`): a person standing left of centre, about 2.4 m away.
 
+## Fine-tuning PULP-Frontnet with YOLO as the teacher
+
+`tools/train_frontnet.py` fixes the main limit below, the room and camera the network was trained
+on. On recorded clips, YOLO and the tracker give the labels:
+- **Person tracked reliably** (measured this frame, 0.5-8 m, not cut off): `x`, `y` from the GNC
+  target error, `z` (head height) from the box.
+- **Nobody detected, nothing tracked:** a "nobody here" frame.
+- **Everything else** (coasting, unreliable, far away): skipped.
+
+The heading `phi` cannot be measured from a box, so the network is trained to keep the released
+model's heading estimate. Training augments lighting, noise, blur, vignetting and left/right
+mirroring. It holds out every 5th five-second block of every clip, and writes a report comparing
+the released model, the fine-tuned one and a constant guess against YOLO.
+
+The fine-tuned model has a fifth output, a presence logit, so `--brain frontnet` stops tracking
+when nobody is there. `--no-presence` keeps exactly the four outputs NanoCockpit's app expects.
+
+Train on the camera you will fly with. Webcam clips fix the webcam preview. For the drone, record
+AI-deck clips in phase 1 (160×160, `--camera aideck`), then check the result in phase 3's shadow
+test. Phase 3 needs the fine-tuned weights on the GAP8 (phase 5's tool chain).
+
 ## Limits
 
-- **PULP-Frontnet was trained in one lab**, and Bitcraze warns that it works less well in rooms
-  that differ from its training data. On this project's simulator images it fails: its distance
-  estimate stays near 1 m whatever the true distance. So the simulator cannot judge it; real
-  AI-deck recordings in your environment can, via phase 3's shadow test.
-- **It always outputs a pose.** It cannot say "nobody is here". `--brain frontnet`/`onboard` drop
-  poses outside 0.3–8 m; otherwise, use YOLO (shadow mode) or the drone's own logic to confirm a
-  person is present.
+- **The released PULP-Frontnet was trained in one lab**, and Bitcraze warns that it works less
+  well in rooms that differ from its training data. On this project's simulator images it fails:
+  its distance estimate stays near 1 m whatever the true distance. So the simulator cannot judge
+  it; real recordings in your environment can. Fine-tune it on them (above).
+- **The released model always outputs a pose.** It cannot say "nobody is here". `--brain
+  frontnet`/`onboard` drop poses outside 0.3–8 m. A fine-tuned model with the presence output
+  can say it.
 - **Range:** it was trained on people roughly 1–4 m away, not for a 30 m hallway. Long-range
   following stays a laptop (YOLO) feature unless phase 5 is done.
 - **Webcam preview:** `--brain frontnet` on the webcam matches the AI-deck's angular scale (the
@@ -134,6 +155,10 @@ for the hallway. Keep the same output, a pose `(x, y, z, phi)`, so phases 2–4 
 - **Budget:** PULP-Frontnet's 14 M MAC and about 300 kB of int8 weights fit the GAP8. A YOLO-style
   detector needs about 200 M MAC at 160×160, and its 2.6 MB of weights would stream from the 8 MB
   external RAM. Expect a much lower frame rate; measure before committing to it.
+- **Fine-tuned PULP-Frontnet:** the easiest phase 5. `tools/train_frontnet.py` saves weights in
+  the released checkpoint format (under `"model"`), so pulp-frontnet's own quantisation and DORY
+  export can take them. With the presence output, the GAP8 app must also read the 5th value and
+  send no pose when it is below 0.
 - **Tools:** GreenWaves' GAP SDK (NNTool, ONNX/TFLite import, int8 quantisation) or DORY, which
   generated NanoCockpit's network code. Both run in the `bitcraze/aideck` Docker image. NanoCockpit
   can run a network on the GVSOC simulator and check every layer against Python

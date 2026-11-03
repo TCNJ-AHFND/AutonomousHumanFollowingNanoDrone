@@ -6,8 +6,10 @@ pulp-frontnet) maps one 160x96 grayscale AI-deck image to the person's pose rela
   x, y, z  metres, drone body frame (x forward, y left, z up; ROS "base_link")
   phi      radians, the person's heading relative to the drone (0 = facing the drone)
 
-It always outputs a pose: it has no "nobody here" answer. `FrontnetDetector` therefore drops
-implausible poses, and the shadow mode / YOLO can supply the presence check.
+The original network always outputs a pose: it has no "nobody here" answer. `FrontnetDetector`
+therefore drops implausible poses. A model fine-tuned with tools/train_frontnet.py (YOLO as the
+teacher, on frames from your own camera and rooms) has a fifth output, the probability that a
+person is in view, and is used the same way: --frontnet-model models/<name>.pt.
 
 Brains (detect_human.py --brain):
   yolo      YOLO on the laptop (default)
@@ -41,6 +43,7 @@ class Pose:
     z: float        # up, m (relative to the camera)
     phi: float      # person's heading relative to the drone, rad (0 = facing it)
     stm32_timestamp: int = 0   # onboard poses: the Crazyflie's clock at capture (ms)
+    presence: float | None = None   # P(person in view), fine-tuned models only
 
     @property
     def range_m(self) -> float:
@@ -52,7 +55,7 @@ class Pose:
         return -math.degrees(math.atan2(self.y, self.x))
 
 
-def _build_model(c: int = 32, fc_nodes: int = 1920):
+def _build_model(c: int = 32, fc_nodes: int = 1920, outputs: int = 4):
     """PULP-Frontnet architecture (PyTorch/Frontnet/Frontnet.py, same layer names)."""
     import torch.nn as nn
 
@@ -79,7 +82,7 @@ def _build_model(c: int = 32, fc_nodes: int = 1920):
             self.layer1 = ConvBlock(c, c, 2)
             self.layer2 = ConvBlock(c, 2 * c, 2)
             self.layer3 = ConvBlock(2 * c, 4 * c, 2)
-            self.fc = nn.Linear(fc_nodes, 4)
+            self.fc = nn.Linear(fc_nodes, outputs)   # x, y, z, phi (+ presence logit)
 
         def forward(self, x):
             x = self.maxpool(self.relu1(self.bn(self.conv(x))))
@@ -92,30 +95,53 @@ def _build_model(c: int = 32, fc_nodes: int = 1920):
 VARIANTS = {"Frontnet160x32": dict(c=32, fc_nodes=1920), "Frontnet160x16": dict(c=16, fc_nodes=960)}
 
 
-class FrontnetModel:
-    """Runs PULP-Frontnet (full precision) on the laptop's GPU or CPU."""
-
-    def __init__(self, name: str = "Frontnet160x32", device: str | None = None):
-        import torch
+def model_path(name: str) -> Path:
+    """A released variant's name (downloaded on first use) or a .pt file."""
+    if name in VARIANTS:
         path = MODEL_DIR / f"{name}.pt"
         if not path.exists():
             MODEL_DIR.mkdir(exist_ok=True)
             print(f"Downloading {name}.pt (PULP-Frontnet, Apache-2.0) ...")
             urllib.request.urlretrieve(MODEL_URL.format(name=name), path)
+        return path
+    path = Path(name)
+    if not path.exists() and (MODEL_DIR / name).exists():
+        path = MODEL_DIR / name
+    if not path.exists():
+        raise FileNotFoundError(f"{name}: not a released variant ({', '.join(VARIANTS)}) or a .pt file")
+    return path
+
+
+def load_network(name: str = "Frontnet160x32"):
+    """(torch module, checkpoint dict). Fine-tuned checkpoints keep the original format (weights
+    under "model") and add "variant" and "outputs"."""
+    import torch
+    state = torch.load(model_path(name), map_location="cpu", weights_only=True)
+    variant = state.get("variant", name if name in VARIANTS else "Frontnet160x32")
+    net = _build_model(**VARIANTS[variant], outputs=int(state.get("outputs", 4)))
+    net.load_state_dict(state["model"])
+    return net, state
+
+
+class FrontnetModel:
+    """Runs PULP-Frontnet (full precision) on the laptop's GPU or CPU."""
+
+    def __init__(self, name: str = "Frontnet160x32", device: str | None = None):
+        import torch
         self.torch = torch
         self.device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-        self.net = _build_model(**VARIANTS[name])
-        state = torch.load(path, map_location="cpu", weights_only=True)
-        self.net.load_state_dict(state["model"])
+        self.net, _ = load_network(name)
         self.net.eval().to(self.device)
-        self.name = name
+        self.has_presence = self.net.fc.out_features == 5
+        self.name = Path(name).stem
 
     def __call__(self, image_96x160: np.ndarray) -> Pose:
         """`image_96x160`: uint8 grayscale, 96 rows x 160 columns, AI-deck optics."""
         t = self.torch.from_numpy(image_96x160.astype(np.float32))[None, None].to(self.device)
         with self.torch.no_grad():
-            x, y, z, phi = self.net(t)[0].tolist()
-        return Pose(x, y, z, phi)
+            out = self.net(t)[0].tolist()
+        presence = 1 / (1 + math.exp(-out[4])) if self.has_presence else None
+        return Pose(*out[:4], presence=presence)
 
 
 def network_input(frame: np.ndarray, hfov_deg: float) -> np.ndarray:
@@ -163,6 +189,13 @@ def pose_box(pose: Pose, frame_w: int, frame_h: int, hfov_deg: float,
     return np.array([u - w / 2, top, u + w / 2, top + h], dtype=np.float32)
 
 
+def head_z(box, frame_w: int, frame_h: int, hfov_deg: float, x_m: float) -> float:
+    """Height of the head above the camera axis (m), from a person box: the inverse of pose_box()."""
+    f = (frame_w / 2) / math.tan(math.radians(hfov_deg) / 2)
+    v_head = box[1] + 0.08 * (box[3] - box[1])
+    return x_m * (frame_h / 2 - v_head) / f
+
+
 def pose_from_target_error(err, z_m: float | None = None) -> Pose | None:
     """A Frontnet-style pose from the laptop's GNC target error, to send to the drone as
     "offboard inference". phi is set so NanoCockpit's controller holds the drone on the current
@@ -178,6 +211,7 @@ def pose_from_target_error(err, z_m: float | None = None) -> Pose | None:
 class PoseDetector:
     """Turns a pose source into detections for HumanFollowPipeline."""
     plausible_range_m = (0.3, 8.0)    # Frontnet was trained on people roughly 1-4 m away
+    min_presence = 0.5                # fine-tuned models: below this, nobody is in view
 
     def __init__(self, hfov_deg: float, person_height_m: float = 1.7, name: str = "pose"):
         self.hfov_deg = hfov_deg
@@ -194,8 +228,10 @@ class PoseDetector:
         p = self.last_pose = self.pose(frame)
         if p is None or not (self.plausible_range_m[0] <= p.x <= self.plausible_range_m[1]):
             return []
+        if p.presence is not None and p.presence < self.min_presence:
+            return []
         box = pose_box(p, frame.shape[1], frame.shape[0], self.hfov_deg, self.person_height_m)
-        return [] if box is None else [Detection(box, 0.9)]
+        return [] if box is None else [Detection(box, 0.9 if p.presence is None else p.presence)]
 
 
 class FrontnetDetector(PoseDetector):
@@ -203,8 +239,8 @@ class FrontnetDetector(PoseDetector):
 
     def __init__(self, hfov_deg: float, person_height_m: float = 1.7, model: str = "Frontnet160x32",
                  device: str | None = None):
-        super().__init__(hfov_deg, person_height_m, f"PULP-Frontnet ({model}) on laptop")
         self.model = FrontnetModel(model, device)
+        super().__init__(hfov_deg, person_height_m, f"PULP-Frontnet ({self.model.name}) on laptop")
         self.device_name = "GPU" if self.model.device == "cuda" else "CPU"
 
     def pose(self, frame):

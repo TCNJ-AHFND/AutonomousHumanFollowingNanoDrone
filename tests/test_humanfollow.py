@@ -711,6 +711,47 @@ class GAP8TransitionTest(unittest.TestCase):
         pose = FrontnetModel(device="cpu")(np.full((96, 160), 60, np.uint8))
         self.assertTrue(all(math.isfinite(v) for v in (pose.x, pose.y, pose.z, pose.phi)))
 
+    def test_head_z_inverts_pose_box(self):
+        from humanfollow.frontnet import Pose, head_z, pose_box
+        pose = Pose(4.0, -0.6, 0.35, 0.0)
+        box = pose_box(pose, 640, 480, 70.0)
+        self.assertAlmostEqual(head_z(box, 640, 480, 70.0, pose.x), pose.z, places=4)
+
+    def test_presence_output_gates_detections(self):
+        from humanfollow.frontnet import Pose, PoseDetector
+
+        class Fixed(PoseDetector):
+            presence = None
+
+            def pose(self, frame):
+                return Pose(3.0, 0.0, 0.2, 0.0, presence=self.presence)
+
+        det = Fixed(70.0)
+        frame = np.zeros((480, 640, 3), np.uint8)
+        self.assertEqual(len(det.detect(frame)), 1)               # released model: no presence output
+        det.presence = 0.2
+        self.assertEqual(det.detect(frame), [])                   # "nobody here"
+        det.presence = 0.8
+        self.assertAlmostEqual(det.detect(frame)[0].score, 0.8)
+
+    def test_finetuned_checkpoint_with_presence_loads(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest("torch not installed")
+        import tempfile
+        from humanfollow.frontnet import VARIANTS, FrontnetModel, _build_model
+        net = _build_model(**VARIANTS["Frontnet160x16"], outputs=5)
+        with torch.no_grad():
+            net.fc.bias[4] = -3.0                                  # presence logit -> ~5 %
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "Frontnet160x16_test.pt"
+            torch.save({"model": net.state_dict(), "variant": "Frontnet160x16", "outputs": 5}, path)
+            model = FrontnetModel(str(path), device="cpu")
+        self.assertTrue(model.has_presence)
+        pose = model(np.zeros((96, 160), np.uint8))
+        self.assertLess(pose.presence, 0.5)
+
 
 class FollowTest(unittest.TestCase):
     def test_distance_and_bearing(self):
