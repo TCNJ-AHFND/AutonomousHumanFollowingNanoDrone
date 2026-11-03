@@ -1,6 +1,6 @@
 # AI-deck firmware compatibility
 
-Run 2026-10-30 14:56 with `python tools/verify_firmware_compat.py`.
+Run 2026-11-03 13:16 with `python tools/verify_firmware_compat.py`.
 
 ## Our AI-deck receiver on emulated streams
 
@@ -17,6 +17,8 @@ Run 2026-10-30 14:56 with `python tools/verify_firmware_compat.py`.
 |---|---|---|
 | Bitcraze opencv-viewer.py (classic) | PASS | decoded 3 frames, identical pixels |
 | NanoCockpit metadata version | PASS | client 10, ours 10 |
+| offboard inference reply vs StreamerClient.send_reply | PASS | 41 bytes, identical |
+| StreamerMetadata v10 (state + onboard inference) parsing | PASS | 148 bytes, state/inference fields match |
 | NanoCockpit StreamerClient (160x160) | PASS | decoded 3 frames, identical pixels |
 | NanoCockpit StreamerClient (320x320) | PASS | decoded 3 frames, identical pixels |
 

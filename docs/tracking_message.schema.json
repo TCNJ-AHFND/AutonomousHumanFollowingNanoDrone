@@ -354,6 +354,49 @@
         "null"
       ],
       "description": "GNC: x-y covariance, m^2 (off-diagonal of the 2x2 position covariance)."
+    },
+    "shadow_source": {
+      "enum": [
+        "frontnet",
+        "onboard",
+        null
+      ],
+      "description": "Second estimate shown next to the main brain (detect_human.py --shadow): 'frontnet' = PULP-Frontnet run on the laptop, 'onboard' = the GAP8's own output. Null without --shadow."
+    },
+    "shadow_x_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Shadow estimate: forward, metres. Body frame as the gnc_* fields."
+    },
+    "shadow_y_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Shadow estimate: left, metres. Body frame as the gnc_* fields."
+    },
+    "shadow_z_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Shadow estimate: up, metres (relative to the camera). Body frame as the gnc_* fields."
+    },
+    "shadow_phi_rad": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Shadow estimate: the person's heading relative to the drone, radians (0 = facing the drone). Body frame as the gnc_* fields."
+    },
+    "shadow_delta_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Shadow estimate: horizontal distance between the shadow and the main (gnc_x_m, gnc_y_m) position, metres. Body frame as the gnc_* fields."
     }
   }
 }

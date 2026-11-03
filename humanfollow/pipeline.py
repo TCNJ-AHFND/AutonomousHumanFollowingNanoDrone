@@ -43,6 +43,7 @@ class FrameResult:
     reasons: list[str] = field(default_factory=list)   # why the output is not reliable
     processing_ms: float = 0.0
     gnc: TargetError | None = None                # target error for guidance/control (gnc.py)
+    shadow: dict | None = None                    # second estimate to compare (detect_human --shadow)
 
 
 class HumanFollowPipeline:
@@ -191,6 +192,7 @@ def assess_reliability(target: Track | None, state: TrackState, confidence: floa
 
 GREEN, YELLOW, GRAY, RED, WHITE = (60, 220, 60), (0, 210, 255), (150, 150, 150), (60, 60, 230), (255, 255, 255)
 ORANGE, DARK, MID, CYAN = (0, 140, 255), (32, 32, 32), (70, 70, 70), (230, 200, 0)
+MAGENTA = (220, 80, 220)
 STATE_COLORS = {TrackState.TRACKING: GREEN, TrackState.COASTING: ORANGE, TrackState.SEARCHING: GRAY}
 PANEL_W = 300          # status panel width per 480 px of window height
 BASE_H = 480           # the layout below is designed for this height; it is scaled from there
@@ -275,6 +277,9 @@ def draw(frame: np.ndarray, res: FrameResult, fps: float, title: str,
             rect(t.box, YELLOW, f"person #{t.id}")
         else:
             rect(t.box, GRAY, "checking...", 1)
+    sh = getattr(res, "shadow", None)
+    if sh and sh.get("box") is not None:
+        rect(sh["box"], MAGENTA, f"{sh['source'].upper()} {math.hypot(sh['x_m'], sh['y_m']):.1f}m", 1)
     if f.has_target:
         tx = int(W / 2 + f.x_offset * W / 2)
         y_bar = H - int(12 * k)
@@ -364,6 +369,12 @@ def status_panel(res: FrameResult, fps: float, title: str, height: int,
         pen.text(f"err  range {g.range_error_m:+.2f} m   yaw {math.degrees(g.yaw_error_rad):+5.1f} deg",
                  (12, y + 18), 0.42, CYAN)
     y += 40
+    sh = getattr(res, "shadow", None)
+    if sh:
+        diff = "" if sh.get("delta_m") is None else f"  diff {sh['delta_m']:.2f} m"
+        pen.text(f"{sh['source'].upper()}  x {sh['x_m']:+.2f}  y {sh['y_m']:+.2f} m{diff}", (12, y - 4),
+                 0.42, MAGENTA)
+        y += 18
     pen.text(f"CMD  fwd {f.forward_mps:+.2f} m/s   yaw {f.yaw_rate_dps:+5.1f} deg/s",
              (12, y), 0.42, WHITE)
     if last_event and res.timestamp - last_event[1] < 2.0:

@@ -25,6 +25,7 @@ from humanfollow import (CAMERA_HFOV, FilterConfig, FollowConfig, HumanFollowPip
 from humanfollow.follow import implied_hfov
 from humanfollow.display import fit_height, screen_work_area
 from humanfollow.pipeline import view_scale as display_view_scale
+from humanfollow.frontnet import pose_from_target_error
 from humanfollow.smoothing import SmoothingConfig
 from humanfollow.sources import AIDECK_MODES
 
@@ -32,6 +33,10 @@ from humanfollow.sources import AIDECK_MODES
 def add_pipeline_args(p: argparse.ArgumentParser) -> None:
     """Detection/tracking/following options shared by the tools."""
     det = p.add_argument_group("detection")
+    det.add_argument("--brain", choices=["yolo", "frontnet", "onboard"], default="yolo",
+                     help="what finds the person: yolo = YOLO on the laptop; frontnet = the AI-deck's "
+                          "onboard network (PULP-Frontnet) run on the laptop, to preview it; onboard = "
+                          "the GAP8's own estimate from the NanoCockpit stream (see docs/gap8_transition.md)")
     det.add_argument("--weights", default="yolo11n.pt",
                      help="any Ultralytics detection model, e.g. yolo11s.pt for more accuracy")
     det.add_argument("--imgsz", type=int, default=640, help="network input size")
@@ -82,9 +87,17 @@ def build_pipeline(args, aideck_like: bool) -> HumanFollowPipeline:
     if getattr(args, "long_range", False) and not args.tiles:
         args.tiles = 2
     floor = args.weak_score if args.weak_score > 0 else args.min_score
-    detector = YoloPersonDetector(args.weights, conf=min(0.25, args.min_score, floor), imgsz=args.imgsz,
-                                  tiles=args.tiles, always_tile=args.always_tile,
-                                  device=args.device)
+    brain = getattr(args, "brain", "yolo")
+    if brain == "frontnet":
+        from humanfollow.frontnet import FrontnetDetector
+        detector = FrontnetDetector(hfov, args.person_height, device=args.device)
+    elif brain == "onboard":
+        from humanfollow.frontnet import OnboardDetector
+        detector = OnboardDetector(None, hfov, args.person_height)   # source attached later
+    else:
+        detector = YoloPersonDetector(args.weights, conf=min(0.25, args.min_score, floor),
+                                      imgsz=args.imgsz, tiles=args.tiles,
+                                      always_tile=args.always_tile, device=args.device)
     pipe = HumanFollowPipeline(
         detector, hfov,
         filter_cfg=FilterConfig(min_score=args.min_score, weak_min_score=args.weak_score),
@@ -98,6 +111,27 @@ def build_pipeline(args, aideck_like: bool) -> HumanFollowPipeline:
         smoothing_cfg=SmoothingConfig(enabled=not args.no_smoothing, gate_sigma=args.gate))
     pipe.focus = not args.no_focus
     return pipe
+
+
+def make_shadow(args, source, hfov_deg: float):
+    """--shadow: a function frame, result -> second estimate (dict) for display and the logs."""
+    if not args.shadow:
+        return None
+    import math
+
+    from humanfollow.frontnet import FrontnetModel, network_input, onboard_pose, pose_box
+    model = FrontnetModel(device=args.device) if args.shadow == "frontnet" else None
+
+    def estimate(frame, res):
+        pose = model(network_input(frame, hfov_deg)) if model else onboard_pose(source)
+        if pose is None:
+            return None
+        g = res.gnc
+        delta = math.hypot(pose.x - g.x_m, pose.y - g.y_m) if g is not None and g.valid else None
+        box = pose_box(pose, frame.shape[1], frame.shape[0], hfov_deg, args.person_height)
+        return {"source": args.shadow, "x_m": pose.x, "y_m": pose.y, "z_m": pose.z,
+                "phi_rad": pose.phi, "delta_m": delta, "box": box}
+    return estimate
 
 
 def parse_args():
@@ -114,6 +148,14 @@ def parse_args():
     src.add_argument("--width", type=int, help="requested webcam width")
     src.add_argument("--height", type=int, help="requested webcam height")
     add_pipeline_args(p)
+    gap = p.add_argument_group("AI-deck GAP8 transition (docs/gap8_transition.md)")
+    gap.add_argument("--shadow", choices=["frontnet", "onboard"],
+                     help="also show and log a second estimate next to the main brain, to compare: "
+                          "frontnet = PULP-Frontnet on the laptop, onboard = the GAP8's own output")
+    gap.add_argument("--offboard-control", action="store_true",
+                     help="send the laptop's estimate to the AI-deck as NanoCockpit offboard inference, "
+                          "for the Crazyflie's follow-me controller (needs the pulp-frontnet GAP8 app "
+                          "built for offboard inference); only reliable estimates are sent")
     p.add_argument("--calibrate", type=float, metavar="METRES",
                    help="stand fully visible at this distance; prints the camera's real HFOV")
 
@@ -169,6 +211,14 @@ def main():
     with open_source(args.source, args.aideck_ip, args.aideck_port, args.aideck_color,
                      args.width, args.height) as source, \
          TelemetryWriter(args.log_jsonl, args.log_csv, args.udp) as telemetry:
+        if args.brain == "onboard":
+            pipe.detector.source = source
+        shadow = make_shadow(args, source, pipe.hfov_deg)
+        if (args.brain == "onboard" or args.shadow == "onboard" or args.offboard_control) \
+                and args.source.lower() != "aideck":
+            print("Note: --brain onboard / --shadow onboard / --offboard-control need --source aideck "
+                  "with the NanoCockpit streamer")
+        sent = 0
         while not stop_requested:
             if paused:
                 key = cv2.waitKey(50) & 0xFF
@@ -188,6 +238,12 @@ def main():
             if args.simulate_aideck:
                 frame = simulate_aideck(frame, args.simulate_aideck)
             res = pipe.process(frame, source.timestamp)
+            if shadow is not None:
+                res.shadow = shadow(frame, res)
+            if args.offboard_control and args.brain != "onboard" and res.reliable and res.gnc.valid:
+                pose = pose_from_target_error(res.gnc)
+                if pose and source.send_inference(pose.x, pose.y, pose.z, pose.phi, source.metadata):
+                    sent += 1
             n += 1
             now = time.perf_counter()
             fps = 0.9 * fps + 0.1 / max(now - last, 1e-6) if n > 1 else 1 / max(now - last, 1e-6)
@@ -214,7 +270,11 @@ def main():
                               f"conf {res.confidence:.2f}")
                 else:
                     status = "no target"
+                sh = res.shadow
                 print(f"frame {n:5d} {fps:5.1f} FPS {res.state.value:9s} {status}"
+                      + (f"  {sh['source']} x {sh['x_m']:+.2f} y {sh['y_m']:+.2f}"
+                         + (f" (diff {sh['delta_m']:.2f} m)" if sh['delta_m'] is not None else "")
+                         if sh else "")
                       + (f"  events {res.events}" if res.events else "")
                       + ("" if res.reliable else f"  unreliable: {','.join(res.reasons)}"))
 
@@ -251,6 +311,8 @@ def main():
                         print("saved", name)
             if args.max_frames and n >= args.max_frames:
                 break
+        if args.offboard_control:
+            print(f"Sent {sent} offboard inferences to the AI-deck")
         if source.dropped:
             print(f"{source.dropped} frames were skipped because processing was slower than the camera")
 

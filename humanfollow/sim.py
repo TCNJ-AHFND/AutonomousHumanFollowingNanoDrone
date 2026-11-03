@@ -208,8 +208,12 @@ class ActorTruth:
 
 class Renderer:
     def __init__(self, mode: str = "webcam", camera_height_m: float = 1.0, seed: int = 0,
-                 sprites: list[Sprite] | None = None):
+                 sprites: list[Sprite] | None = None, sensor_look: bool | None = None):
         self.width, self.height, self.hfov_deg, self.gray = CAMERA_MODES[mode]
+        # The AI-deck's HM01B0 images are dark, soft and strongly vignetted (see a real frame in
+        # NanoCockpit's pulp-frontnet inputs.hex); clean renders are not. Off by default, so
+        # results stay comparable with earlier runs (simulate.py --sensor-look turns it on).
+        self.sensor_look = bool(sensor_look)
         self.f = focal_px(self.width, self.hfov_deg)
         self.cx, self.cy = self.width / 2, self.height / 2
         self.cam_h = camera_height_m
@@ -275,12 +279,24 @@ class Renderer:
                                      float(np.clip((u - self.cx) / self.cx, -5, 5)), fwd > 0.25))
 
         img = cv2.GaussianBlur(img, (3, 3), 0.6)
+        if self.sensor_look:
+            img = self._aideck_look(img)
         self._frame_no += 1
-        img = np.clip(img.astype(np.int16) + self._noise[self._frame_no % len(self._noise)],
-                      0, 255).astype(np.uint8)
+        img = np.clip(img.astype(np.int16) + self._noise[self._frame_no % len(self._noise)]
+                      * (2 if self.sensor_look else 1), 0, 255).astype(np.uint8)
         if self.gray:
             img = cv2.cvtColor(cv2.cvtColor(img, cv2.COLOR_BGR2GRAY), cv2.COLOR_GRAY2BGR)
         return img, truths
+
+    def _aideck_look(self, img: np.ndarray) -> np.ndarray:
+        """Darker exposure with a gamma curve, a soft lens, and cos^4-like vignetting."""
+        if not hasattr(self, "_vignette"):
+            yy, xx = np.mgrid[0:self.height, 0:self.width].astype(np.float32)
+            r = np.hypot((xx - self.cx) / self.f, (yy - self.cy) / self.f)   # tan(angle off axis)
+            self._vignette = (1.0 / (1.0 + r ** 2) ** 2.2)[:, :, None]
+        out = cv2.GaussianBlur(img, (0, 0), 0.9).astype(np.float32) / 255.0
+        out = 0.75 * np.power(out, 1.35) * self._vignette
+        return np.clip(out * 255.0, 0, 255).astype(np.uint8)
 
     def _cam(self, x, y, drone):
         dx, dy = x - drone[0], y - drone[1]

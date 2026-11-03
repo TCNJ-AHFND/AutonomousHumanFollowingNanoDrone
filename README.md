@@ -413,14 +413,24 @@ python tools/fake_aideck.py
 python detect_human.py --source aideck --aideck-ip 127.0.0.1
 ```
 
-## Running detection onboard the AI-deck
+## Moving to the AI-deck's GAP8
 
-**Not plug and play (onboard on the GAP8):** YOLO is far too large for the GAP8 (512 kB L2 RAM, int8 only).
-Running fully onboard means deploying a much smaller network with GreenWaves' GAP SDK / NNTool. The most
-relevant prior work is **PULP-Frontnet** (IDSIA/ETH, github.com/idsia-robotics/pulp-frontnet). It is a
-human pose-estimation CNN for following people that already runs on the AI-deck. A good path for a senior
-project is to get following working offboard with this code first. Then try Frontnet onboard, and use
-this detector as the reference to compare against.
+YOLO is too big for the GAP8. Onboard, the person is found by **PULP-Frontnet**, the network
+NanoCockpit runs on the AI-deck. The tracker, smoothing, GNC data and logs stay the same.
+`--brain` picks what finds the person:
+
+```bash
+python detect_human.py --brain frontnet                       # the onboard network, run on the laptop (preview)
+python detect_human.py --source aideck --brain onboard        # the GAP8's own estimate (laptop just watches)
+python detect_human.py --source aideck --shadow onboard       # YOLO in charge, GAP8 estimate beside it (compare)
+python detect_human.py --source aideck --offboard-control     # laptop estimate -> GAP8 -> Crazyflie follow-me controller
+```
+
+The transition goes in five phases, each with its own command and pass/fail check: laptop only,
+AI-deck as camera, laptop brain with the onboard controller, onboard brain in shadow, onboard brain
+flying. The firmware for each phase, the open STM32 question, and the limits are in
+[docs/gap8_transition.md](docs/gap8_transition.md). `tools/flash_nanocockpit.sh --frontnet
+[--offboard]` builds and flashes the GAP8 side.
 
 ## Wiring the commands to the Crazyflie (sketch, untested)
 
@@ -464,11 +474,12 @@ Tune the gains and limits in `FollowConfig` (`humanfollow/follow.py`). Defaults 
 | `humanfollow/tracker.py` | confirmation, motion prediction, target lock, re-acquisition, click selection |
 | `humanfollow/follow.py` | LEFT/CENTER/RIGHT zones, distance and bearing, follow commands |
 | `humanfollow/gnc.py`, `docs/gnc_interface.md` | target error for guidance/control: body-frame position, velocity, errors, covariance, 28-byte packet |
+| `humanfollow/frontnet.py`, `docs/gap8_transition.md` | PULP-Frontnet (the GAP8's network) on the laptop, onboard/shadow brains, offboard inference |
 | `humanfollow/smoothing.py` | box smoothing (One Euro), Kalman filters with outlier gate, command smoothing |
 | `humanfollow/pipeline.py` | ties it together (`HumanFollowPipeline`), reliability, dashboard |
 | `tools/fake_aideck.py` | AI-deck stream emulator for testing without hardware |
 | `tools/attach_jtag.ps1` | shares the Olimex JTAG programmer with WSL (run as administrator) |
-| `tools/flash_nanocockpit.sh` | flashes the NanoCockpit streamer to the GAP8 (released, or `--full` 320×320; `--build-only` compiles without flashing) |
+| `tools/flash_nanocockpit.sh` | flashes NanoCockpit GAP8 apps: the streamer (released, or `--full` 320×320) or PULP-Frontnet (`--frontnet [--offboard]`); `--build-only` compiles without flashing |
 | `simulate.py`, `humanfollow/sim.py` | simulator with ground truth, demo and test scenarios |
 | `humanfollow/telemetry.py` | tracking message, JSON/CSV/UDP writers, Crazyflie packet |
 | `tools/distance_test.py` | distance estimate vs measured, with calibration |

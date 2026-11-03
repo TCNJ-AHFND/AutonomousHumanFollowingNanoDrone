@@ -88,7 +88,21 @@ def summarize(name: str, msgs: list[dict]) -> dict:
         "longest_searching_s": round(max((e - s for s, e, _ in searching), default=0.0), 2),
         "unreliable_intervals": bad,
         "reasons_total": dict(Counter(r for m in msgs[first:] for r in m["unreliable_reasons"])),
+        **shadow_agreement(msgs),
     }
+
+
+def shadow_agreement(msgs: list[dict]) -> dict:
+    """With --shadow: how far the second estimate (e.g. the GAP8's) is from the main one, over
+    the frames where the main one was reliable. This is the hand-over test in
+    docs/gap8_transition.md (phase 3)."""
+    import numpy as np
+    d = [m["shadow_delta_m"] for m in msgs if m.get("shadow_delta_m") is not None and m["reliable"]]
+    if not d:
+        return {}
+    return {"shadow_source": next(m["shadow_source"] for m in msgs if m.get("shadow_source")),
+            "shadow_frames": len(d), "shadow_median_diff_m": round(float(np.median(d)), 3),
+            "shadow_p95_diff_m": round(float(np.percentile(d, 95)), 3)}
 
 
 def plot(name, msgs, path):
@@ -159,6 +173,11 @@ def main():
         lines.append(f"| {s['clip']} | {s['duration_s']} | {s['tracking_pct']} | {s['coasting_pct']} | "
                      f"{s['searching_pct']} | {s['reliable_pct']} | {s['events'].get('LOST', 0)} | "
                      f"{s['events'].get('REACQUIRED', 0)} | {s['id_changes']} | {s['longest_searching_s']} |")
+    for s in summaries:
+        if "shadow_frames" in s:
+            lines += ["", f"**{s['clip']}: {s['shadow_source']} vs main estimate** over {s['shadow_frames']} "
+                      f"reliable frames: median difference {s['shadow_median_diff_m']} m, 95th percentile "
+                      f"{s['shadow_p95_diff_m']} m."]
     for s in summaries:
         lines += ["", f"## {s['clip']}: when the output was unreliable", ""]
         if not s["unreliable_intervals"]:

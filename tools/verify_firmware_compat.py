@@ -181,6 +181,7 @@ def check_nanocockpit_reference(ref: Path):
         return [("NanoCockpit aideck_cpx_streamer", False, f"import failed: {e!r}")]
     results.append(("NanoCockpit metadata version", StreamerMetadata.METADATA_VERSION == NANOCOCKPIT_METADATA_VERSION,
                     f"client {StreamerMetadata.METADATA_VERSION}, ours {NANOCOCKPIT_METADATA_VERSION}"))
+    results += check_offboard_and_metadata()
     for full, mode in [(False, "nanocockpit"), (True, "nanocockpit-full")]:
         frame = test_frame(13)
         exp = expected_gray(frame, mode)
@@ -205,6 +206,53 @@ def check_nanocockpit_reference(ref: Path):
             if client is not None:
                 client.shutdown()
             srv.close()
+    return results
+
+
+def check_offboard_and_metadata():
+    """Our GAP8 transition code against NanoCockpit's own client classes (already imported):
+    the offboard-inference reply we send must be the same bytes their StreamerClient sends, and
+    our parser must read their StreamerMetadata (Crazyflie state + onboard inference)."""
+    import binascii
+    import ctypes
+    from aideck_cpx_streamer.cpx.cpx import CPXFunction, CPXHeader, CPXTarget
+    from aideck_cpx_streamer.cpx.streamer import (OffboardBuffer, StreamerBegin, StreamerCommand,
+                                                  StreamerHeader, StreamerMetadata, StreamerType)
+    from aideck_cpx_streamer.cpx.transport.tcp import TCPHeader
+    from humanfollow.sources import _parse_metadata, offboard_inference_packet
+    results = []
+
+    # Offboard inference, as StreamerClient.send_reply -> send_buffer -> TCP transport builds it.
+    reply = OffboardBuffer()
+    reply.stats.reply_frame_timestamp, reply.stats.reply_frame_id = 123456, 42
+    reply.inference_stamped.stm32_timestamp = 98765
+    reply.inference_stamped.x, reply.inference_stamped.y = 2.5, -0.75
+    reply.inference_stamped.z, reply.inference_stamped.phi = 0.25, 0.5
+    buf = bytes(reply)
+    payload = (bytes(StreamerHeader(command=StreamerCommand.BUFFER_BEGIN))
+               + bytes(StreamerBegin(type=StreamerType.INFERENCE, size=len(buf), checksum=binascii.crc32(buf)))
+               + buf)
+    theirs = bytes(TCPHeader(length=len(payload),
+                             cpx=CPXHeader(destination=CPXTarget.GAP, function=CPXFunction.STREAMER))) + payload
+    ours = offboard_inference_packet(2.5, -0.75, 0.25, 0.5, 98765, 123456, 42)
+    results.append(("offboard inference reply vs StreamerClient.send_reply", ours == theirs,
+                    f"{len(ours)} bytes, {'identical' if ours == theirs else 'DIFFERENT'}"))
+
+    # Metadata with state + onboard inference, built with their StreamerMetadata struct.
+    m = StreamerMetadata()
+    m.metadata_version, m.frame_width, m.frame_height, m.frame_bpp, m.frame_id = 10, 160, 160, 1, 7
+    m.frame_timestamp, m.state.timestamp = 5555, 4321
+    m.state.x, m.state.y, m.state.z, m.state.vx = 1234, -567, 890, 250
+    m.inference.stm32_timestamp, m.inference.x, m.inference.y = 4321, 1.75, 0.5
+    m.inference.z, m.inference.phi = -0.125, 0.25
+    meta = _parse_metadata(bytes(m))
+    ok = (ctypes.sizeof(StreamerMetadata) == 148 and meta is not None and meta["frame_id"] == 7
+          and meta["state"]["timestamp"] == 4321 and abs(meta["state"]["x"] - 1.234) < 1e-9
+          and abs(meta["state"]["y"] + 0.567) < 1e-9 and abs(meta["state"]["vx"] - 0.25) < 1e-9
+          and meta["inference"] == {"stm32_timestamp": 4321, "x": 1.75, "y": 0.5, "z": -0.125, "phi": 0.25})
+    results.append(("StreamerMetadata v10 (state + onboard inference) parsing", ok,
+                    f"{ctypes.sizeof(StreamerMetadata)} bytes, state/inference fields "
+                    f"{'match' if ok else 'DO NOT match'}"))
     return results
 
 

@@ -60,6 +60,10 @@ GNC_FIELDS = [
     ("gnc_cov_xy_m2", "cov_xy_m2", 5),
 ]
 CSV_COLUMNS += [name for name, _, _ in GNC_FIELDS]
+# Second estimate shown next to the main one (detect_human.py --shadow), body frame like gnc_*.
+SHADOW_FIELDS = ["shadow_source", "shadow_x_m", "shadow_y_m", "shadow_z_m", "shadow_phi_rad",
+                 "shadow_delta_m"]
+CSV_COLUMNS += SHADOW_FIELDS
 
 
 def make_message(res: FrameResult, source: str, fps: float = 0.0,
@@ -105,6 +109,7 @@ def make_message(res: FrameResult, source: str, fps: float = 0.0,
         "bearing_rate_dps": round(f.bearing_rate_dps, 2) if has else None,
         "measurement_rejected": bool(f.rejected) if has else False,
         **_gnc_fields(res),
+        **_shadow_fields(res),
     }
 
 
@@ -116,6 +121,15 @@ def _gnc_fields(res: FrameResult) -> dict[str, Any]:
         if attr == "valid" and v is None:
             v = False
         out[name] = round(v, digits) if isinstance(v, float) and digits is not None else v
+    return out
+
+
+def _shadow_fields(res: FrameResult) -> dict[str, Any]:
+    sh = getattr(res, "shadow", None) or {}
+    out = {"shadow_source": sh.get("source")}
+    for key in ("x_m", "y_m", "z_m", "phi_rad", "delta_m"):
+        v = sh.get(key)
+        out[f"shadow_{key}"] = round(v, 3) if isinstance(v, float) else v
     return out
 
 

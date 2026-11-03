@@ -649,6 +649,69 @@ class GNCTest(unittest.TestCase):
         self.assertEqual(again.valid, True)
 
 
+class GAP8TransitionTest(unittest.TestCase):
+    """PULP-Frontnet input/output glue, NanoCockpit metadata and offboard inference."""
+
+    def test_network_input_matches_aideck_optics(self):
+        from humanfollow.frontnet import network_input
+        deck = np.random.default_rng(8).integers(0, 255, (160, 160, 3), dtype=np.uint8)
+        np.testing.assert_array_equal(network_input(deck, 87.0), cv2.cvtColor(deck, cv2.COLOR_BGR2GRAY)[:96])
+        webcam = np.full((480, 640, 3), 200, np.uint8)
+        webcam[:, :24] = webcam[:, -24:] = 0                      # dark bands at the webcam edges
+        img = network_input(webcam, 70.0)
+        self.assertEqual(img.shape, (96, 160))
+        dark = np.nonzero(img[50] < 100)[0]
+        width = dark.max() - dark.min()
+        self.assertAlmostEqual(width, 2 * 80 / math.tan(math.radians(43.5)) * math.tan(math.radians(35)), delta=3)
+
+    def test_pose_box_round_trip_through_the_tracker_geometry(self):
+        from humanfollow.frontnet import Pose, pose_box
+        pose = Pose(3.0, 0.8, 0.2, 0.0)
+        box = pose_box(pose, 640, 480, 70.0, 1.7)
+        t = Track(1, box, 0.9)
+        f = compute_follow(t, 640, 480, 70.0, FollowConfig(person_height_m=1.7))
+        self.assertAlmostEqual(f.distance_m, pose.range_m, delta=0.01)
+        self.assertAlmostEqual(f.bearing_deg, pose.bearing_deg, delta=0.05)
+        self.assertLess(f.bearing_deg, 0)                         # y left -> image left
+
+    def test_pose_from_target_error_holds_line_of_sight(self):
+        from humanfollow.frontnet import pose_from_target_error
+        from humanfollow.gnc import target_error
+        from humanfollow.follow import FollowState
+        follow = FollowState(True, 4.0, False, -10.0, 0.0, None, 0, 0, 4.0, -10.0, elevation_deg=0.0)
+        pose = pose_from_target_error(target_error(follow, 0.0, True, False))
+        self.assertAlmostEqual(pose.y, 4 * math.sin(math.radians(10)), places=6)   # 10 deg left
+        self.assertAlmostEqual(pose.phi, math.radians(10), places=6)
+        self.assertIsNone(pose_from_target_error(target_error(FollowState(False), 0.0, False, False)))
+
+    def test_metadata_inference_and_offboard_reply(self):
+        from fake_aideck import decode_offboard_inference
+        from humanfollow.frontnet import OnboardDetector
+        from humanfollow.sources import offboard_inference_packet
+        frame = np.random.default_rng(9).integers(0, 255, (480, 640, 3), dtype=np.uint8)
+        port = serve_once(encode_nanocockpit_frame(frame, stm32_timestamp=777, inference=(2.0, -0.5, 0.2, 0.1)))
+        with AIDeckSource("127.0.0.1", port) as src:
+            img = src.read()
+            meta = src.metadata
+            self.assertEqual(meta["state"]["timestamp"], 777)
+            self.assertAlmostEqual(meta["inference"]["x"], 2.0, places=5)
+            dets = OnboardDetector(src).detect(img)
+        self.assertEqual(len(dets), 1)
+        self.assertGreater(dets[0].center[0], 80)                 # y = -0.5 (right) -> right of centre
+        packet = offboard_inference_packet(1.5, 0.25, 0.1, 0.2, 777, 5, 3)
+        self.assertEqual(struct.unpack_from("<H", packet)[0], len(packet) - 4)
+        back = decode_offboard_inference(packet[4:])
+        self.assertEqual(back["stm32_timestamp"], 777)
+        self.assertAlmostEqual(back["y"], 0.25, places=6)
+
+    def test_frontnet_model_runs(self):
+        from humanfollow.frontnet import MODEL_DIR, FrontnetModel
+        if not (MODEL_DIR / "Frontnet160x32.pt").exists():
+            self.skipTest("models/Frontnet160x32.pt not downloaded")
+        pose = FrontnetModel(device="cpu")(np.full((96, 160), 60, np.uint8))
+        self.assertTrue(all(math.isfinite(v) for v in (pose.x, pose.y, pose.z, pose.phi)))
+
+
 class FollowTest(unittest.TestCase):
     def test_distance_and_bearing(self):
         w, h, hfov = 640, 480, 70.0

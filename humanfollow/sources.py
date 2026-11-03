@@ -29,6 +29,9 @@ class FrameSource:
     # sources, the position in the video for files (so re-running a recording is repeatable).
     timestamp: float = 0.0
     dropped: int = 0   # frames skipped because processing was slower than the source
+    # NanoCockpit only: what the AI-deck sent with the frame last returned by read() (see
+    # AIDeckSource._parse_metadata): frame id/time, the Crazyflie's state, the GAP8's inference.
+    metadata: dict | None = None
 
     def read(self) -> np.ndarray | None:
         raise NotImplementedError
@@ -262,8 +265,33 @@ class AIDeckSource(FrameSource):
         n = width * height * max(bpp, 1)
         if n == 0 or len(data) < n:
             return None
+        self.metadata = _parse_metadata(data[:-n]) if version == NANOCOCKPIT_METADATA_VERSION else None
         # The pixels are the last width*height*bpp bytes, after the (version-dependent) metadata.
         return self._raw_to_bgr(data[-n:], width, height, max(bpp, 1), cv2.COLOR_BayerRG2BGR)
+
+    def send_inference(self, x: float, y: float, z: float, phi: float,
+                       metadata: dict | None = None, udp: bool = True) -> bool:
+        """Sends a pose estimate to the GAP8 as NanoCockpit "offboard inference" (what
+        aideck_cpx_streamer's StreamerClient.send_reply does). With the pulp-frontnet GAP8 app
+        built for offboard inference, the GAP8 forwards it to the Crazyflie's follow-me controller.
+        `metadata` = the frame's metadata: its STM32 timestamp lets the controller look up where
+        the drone was when the frame was taken. A zero timestamp (no metadata) = "no estimate":
+        the GAP8 does not forward it, and the controller times out into hover."""
+        if self.protocol != "nanocockpit":
+            return False
+        meta = metadata or {}
+        stm32_ts = meta.get("state", {}).get("timestamp", 0) if meta else 0
+        packet = offboard_inference_packet(x, y, z, phi, stm32_ts, meta.get("frame_timestamp", 0),
+                                           meta.get("frame_id", 0))
+        try:
+            if udp and self.udp is not None:
+                self._udp_seq = (getattr(self, "_udp_seq", -1) + 1) % 65536
+                self.udp.send(struct.pack("<H", self._udp_seq) + packet[2:])
+            else:
+                self.sock.sendall(packet)
+            return True
+        except OSError:
+            return False
 
     def _raw_to_bgr(self, data: bytes, width: int, height: int, bpp: int, bayer_code: int):
         if len(data) < width * height * bpp:
@@ -284,6 +312,41 @@ class AIDeckSource(FrameSource):
                 pass
 
 
+def _parse_metadata(meta: bytes) -> dict | None:
+    """NanoCockpit StreamerMetadata, version 10 (aideck_cpx_streamer/cpx/streamer.py), 148 bytes:
+    frame id and GAP8 timestamps, the Crazyflie state forwarded over UART, the GAP8's inference."""
+    if len(meta) < 148:
+        return None
+    version, w, h, bpp, fmt, frame_id, frame_ts, state_ts = struct.unpack_from("<BHHBBBII", meta, 0)
+    st = struct.unpack_from("<I9hi3h", meta, 16)
+    inf_ts, ix, iy, iz, iphi = struct.unpack_from("<I4f", meta, 128)
+    return {
+        "version": version, "frame_id": frame_id, "frame_timestamp": frame_ts,
+        "state_timestamp": state_ts,
+        "state": {"timestamp": st[0],                      # STM32 clock, ms
+                  "x": st[1] / 1000, "y": st[2] / 1000, "z": st[3] / 1000,       # m
+                  "vx": st[4] / 1000, "vy": st[5] / 1000, "vz": st[6] / 1000,    # m/s
+                  "quat_compressed": st[10],
+                  "rate_roll": st[11] / 1000, "rate_pitch": st[12] / 1000, "rate_yaw": st[13] / 1000},
+        "inference": {"stm32_timestamp": inf_ts, "x": ix, "y": iy, "z": iz, "phi": iphi},
+    }
+
+
+def offboard_inference_packet(x: float, y: float, z: float, phi: float, stm32_timestamp: int,
+                              frame_timestamp: int = 0, frame_id: int = 0) -> bytes:
+    """One CPX/TCP packet carrying a NanoCockpit OffboardBuffer (stats + inference_stamped) to the
+    GAP8, byte for byte as aideck_cpx_streamer's StreamerClient.send_buffer builds it:
+      TCP header   <uint16 payload length><CPX header: dest GAP, src WIFI_HOST, last; fn STREAMER>
+      payload      0x10 BUFFER_BEGIN, type 0xF0 INFERENCE, size u32, crc32 u32, 2 pad, buffer
+      buffer       StreamerStats <IB> + InferenceStamped <I4f> = 25 bytes
+    For UDP the first two bytes are a sequence number instead of the length."""
+    buffer = struct.pack("<IB", frame_timestamp & 0xFFFFFFFF, frame_id & 0xFF) + \
+        struct.pack("<I4f", stm32_timestamp & 0xFFFFFFFF, x, y, z, phi)
+    payload = struct.pack("<BBII2x", 0x10, 0xF0, len(buffer), binascii.crc32(buffer)) + buffer
+    route = 4 | (3 << 3) | (1 << 6)            # destination GAP, source WIFI_HOST, last packet
+    return struct.pack("<HBB", len(payload), route, NANOCOCKPIT_STREAMER_FUNCTION) + payload
+
+
 class LatestFrame(FrameSource):
     """Reads a live source on a background thread and keeps only the newest frame.
 
@@ -297,6 +360,7 @@ class LatestFrame(FrameSource):
         self._cond = threading.Condition()
         self._frame = None
         self._frame_time = 0.0
+        self._frame_meta = None
         self._seq = self._last_seq = 0
         self._done = False
         self._error: Exception | None = None
@@ -313,6 +377,7 @@ class LatestFrame(FrameSource):
                         break
                     self._frame, self._seq = frame, self._seq + 1
                     self._frame_time = self.source.timestamp
+                    self._frame_meta = self.source.metadata
                     self._cond.notify_all()
         except Exception as e:  # surfaced to the caller on the next read()
             self._error = e
@@ -332,8 +397,12 @@ class LatestFrame(FrameSource):
             self.dropped += self._seq - self._last_seq - 1
             self._last_seq = self._seq
             self.timestamp = self._frame_time
+            self.metadata = self._frame_meta
             return self._frame
 
+    def send_inference(self, *args, **kwargs) -> bool:
+        send = getattr(self.source, "send_inference", None)
+        return bool(send and send(*args, **kwargs))
     def close(self):
         self._stop = True
         self._thread.join(timeout=1.0)        # webcam reads return quickly; let them finish first

@@ -15,6 +15,7 @@ import binascii
 import socket
 import struct
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -56,20 +57,49 @@ def encode_frame(frame, jpeg: bool = False) -> bytes:
                                          for i in range(0, len(data), CLASSIC_CHUNK))
 
 
-def encode_nanocockpit_frame(frame, full: bool = False, frame_id: int = 0) -> bytes:
+def encode_nanocockpit_frame(frame, full: bool = False, frame_id: int = 0,
+                             stm32_timestamp: int = 0, inference=None) -> bytes:
     """One image as the NanoCockpit streamer sends it: metadata + pixels split into a
-    BUFFER_BEGIN packet and BUFFER_DATA packets."""
+    BUFFER_BEGIN packet and BUFFER_DATA packets. `stm32_timestamp` fills the Crazyflie state's
+    timestamp; `inference` = (x, y, z, phi) fills the GAP8's onboard inference."""
     gray = cv2.cvtColor(simulate_aideck(frame, "nanocockpit-full" if full else "nanocockpit"),
                         cv2.COLOR_BGR2GRAY)
     h, w = gray.shape
     metadata = bytearray(NANOCOCKPIT_METADATA_SIZE)
-    struct.pack_into("<BHHBBB", metadata, 0, 10, w, h, 1, 0, frame_id & 0xFF)
+    struct.pack_into("<BHHBBBII", metadata, 0, 10, w, h, 1, 0, frame_id & 0xFF,
+                     (frame_id * 33000) & 0xFFFFFFFF, 0)
+    struct.pack_into("<I", metadata, 16, stm32_timestamp & 0xFFFFFFFF)
+    if inference is not None:
+        struct.pack_into("<I4f", metadata, 128, stm32_timestamp & 0xFFFFFFFF, *inference)
     buffer = bytes(metadata) + gray.tobytes()
     begin = struct.pack("<BBII2x", 0x10, 0x01, len(buffer), binascii.crc32(buffer))
     out = [nanocockpit_packet(begin + buffer[:NANOCOCKPIT_CHUNK])]
     for i in range(NANOCOCKPIT_CHUNK, len(buffer), NANOCOCKPIT_CHUNK):
         out.append(nanocockpit_packet(b"\x11\x00\x00\x00" + buffer[i:i + NANOCOCKPIT_CHUNK]))
     return b"".join(out)
+
+
+def decode_offboard_inference(payload: bytes) -> dict | None:
+    """What the GAP8 receives from the laptop: a BUFFER_BEGIN with an INFERENCE buffer."""
+    if len(payload) < 12 + 25 or payload[0] != 0x10 or payload[1] != 0xF0:
+        return None
+    frame_ts, frame_id = struct.unpack_from("<IB", payload, 12)
+    ts, x, y, z, phi = struct.unpack_from("<I4f", payload, 17)
+    return {"stm32_timestamp": ts, "x": x, "y": y, "z": z, "phi": phi, "reply_frame_id": frame_id}
+
+
+def print_replies(udp: socket.socket) -> None:
+    while True:
+        try:
+            data = udp.recv(4096)
+        except OSError:
+            return
+        msg = decode_offboard_inference(data[4:])
+        if msg:
+            print(f"GAP8 got offboard inference: x {msg['x']:+.2f} y {msg['y']:+.2f} z {msg['z']:+.2f} "
+                  f"phi {msg['phi']:+.2f} (stm32 t {msg['stm32_timestamp']} ms)"
+                  + ("  [timestamp 0: not forwarded to the controller]" if msg["stm32_timestamp"] == 0 else ""),
+                  flush=True)
 
 
 def main():
@@ -80,6 +110,8 @@ def main():
     p.add_argument("--fps", type=float, default=15.0)
     p.add_argument("--jpeg", action="store_true", help="classic: send JPEG instead of raw pixels")
     p.add_argument("--full", action="store_true", help="nanocockpit: 320x320 instead of 160x160")
+    p.add_argument("--inference", type=float, nargs=4, metavar=("X", "Y", "Z", "PHI"),
+                   help="nanocockpit: pretend the GAP8 runs PULP-Frontnet and outputs this pose")
     args = p.parse_args()
 
     cap = cv2.VideoCapture(int(args.source) if args.source.isdigit() else args.source)
@@ -88,6 +120,10 @@ def main():
     server = socket.create_server(("127.0.0.1", args.port))
     print(f"Fake AI-deck ({args.protocol}) streaming {args.source} on 127.0.0.1:{args.port}")
     frame_id = 0
+    if args.protocol == "nanocockpit":     # offboard inference replies arrive by UDP (or TCP)
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.bind(("127.0.0.1", args.port))
+        threading.Thread(target=print_replies, args=(udp,), daemon=True).start()
     while True:
         conn, addr = server.accept()
         print("client connected", addr)
@@ -100,7 +136,9 @@ def main():
                     if not ok:
                         break
                 if args.protocol == "nanocockpit":
-                    conn.sendall(encode_nanocockpit_frame(frame, args.full, frame_id))
+                    conn.sendall(encode_nanocockpit_frame(frame, args.full, frame_id,
+                                                          stm32_timestamp=1000 + frame_id * 33,
+                                                          inference=args.inference))
                 else:
                     conn.sendall(encode_frame(frame, args.jpeg))
                 frame_id += 1
