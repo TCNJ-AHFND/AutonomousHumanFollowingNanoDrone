@@ -1,0 +1,4 @@
+* text=auto
+# Shell scripts run in Linux/WSL: keep Unix line endings on every checkout
+*.sh text eol=lf
+*.png binary

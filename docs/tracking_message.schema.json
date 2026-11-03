@@ -1,0 +1,359 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "humanfollow/tracking_message/v1",
+  "title": "Tracking message, schema version 1",
+  "description": "One message per processed camera frame, produced by humanfollow/telemetry.py:make_message(). Sent as JSON Lines (--log-jsonl), CSV (--log-csv, same field names; bbox split into bbox_x1..bbox_y2, lists joined with ';') and UDP datagrams (--udp HOST:PORT, one JSON object each). Fields that have no value in a frame are null. Fields added after the first draft: distance_raw_m, bearing_raw_deg, distance_rate_mps, bearing_rate_dps, measurement_rejected (smoothing and filtering). GNC fields (gnc_*), added 2026-10-30: see humanfollow/gnc.py and docs/gnc_interface.md.",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "frame_id",
+    "timestamp_unix",
+    "t_capture_s",
+    "state",
+    "confidence",
+    "reliable",
+    "unreliable_reasons"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": 1,
+      "description": "Bumped when a field changes meaning or is removed. New fields may appear without a bump."
+    },
+    "frame_id": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Counts processed frames from 1. Skipped camera frames are not counted."
+    },
+    "timestamp_unix": {
+      "type": "number",
+      "description": "Wall-clock time the frame was captured (live sources) or processed (files, simulation), seconds since 1970-01-01 UTC."
+    },
+    "t_capture_s": {
+      "type": "number",
+      "description": "Capture time on the source's clock, seconds: monotonic clock for live cameras, position in the video for files, simulated time in simulate.py. Use this for time differences."
+    },
+    "latency_ms": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Capture to message, ms (live sources); processing time in the simulator; null for files."
+    },
+    "source": {
+      "type": "string",
+      "description": "Webcam index, 'aideck', a file path, or 'sim:<scenario>'."
+    },
+    "frame_width": {
+      "type": "integer"
+    },
+    "frame_height": {
+      "type": "integer"
+    },
+    "state": {
+      "enum": [
+        "TRACKING",
+        "COASTING",
+        "SEARCHING"
+      ],
+      "description": "TRACKING: target detected in this frame. COASTING: target briefly not detected, position predicted (at most --max-lost seconds). SEARCHING: no target."
+    },
+    "target_id": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "Id of the followed person. Stays the same when the person is re-acquired after leaving the view (within --reacquire seconds)."
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "ACQUIRED",
+          "LOST",
+          "REACQUIRED",
+          "SELECTED",
+          "RESET"
+        ]
+      },
+      "description": "What happened to the target in this frame."
+    },
+    "zone": {
+      "enum": [
+        "LEFT",
+        "CENTER",
+        "RIGHT",
+        null
+      ],
+      "description": "Where the target is in the image (with hysteresis at the boundaries)."
+    },
+    "x_offset": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "minimum": -1,
+      "maximum": 1,
+      "description": "Box centre: -1 left edge, 0 image centre, +1 right edge. CENTER zone = |x_offset| < --center-band (0.15). Derived from the filtered bearing."
+    },
+    "bearing_deg": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Horizontal angle from the camera axis to the person, degrees, + = right; Kalman-filtered."
+    },
+    "bbox": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "Target box [x1, y1, x2, y2], normalized 0..1 by frame width/height. Predicted box while COASTING."
+    },
+    "distance_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Straight-line distance estimate, metres, Kalman-filtered (outliers rejected); equal to distance_raw_m when smoothing is off."
+    },
+    "distance_is_upper_bound": {
+      "type": [
+        "boolean",
+        "null"
+      ],
+      "description": "True when the person is cut off at the top/bottom of the image: the real distance is smaller than distance_m."
+    },
+    "confidence": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 1,
+      "description": "Track confidence: detector score x track maturity x decay while not detected."
+    },
+    "detection_score": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Detector score of the target in this frame (null while COASTING)."
+    },
+    "reliable": {
+      "type": "boolean",
+      "description": "True when unreliable_reasons is empty."
+    },
+    "unreliable_reasons": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "no_target",
+          "target_not_detected",
+          "low_confidence",
+          "target_too_small",
+          "at_image_edge",
+          "too_close",
+          "overlapping_person"
+        ]
+      }
+    },
+    "people_visible": {
+      "type": "integer",
+      "description": "Confirmed people detected in this frame (target included)."
+    },
+    "cmd_forward_mps": {
+      "type": "number",
+      "description": "Suggested forward speed, m/s, + = toward the person. 0 when not tracking. Low-pass filtered and acceleration-limited."
+    },
+    "cmd_yaw_rate_dps": {
+      "type": "number",
+      "description": "Suggested yaw rate, deg/s, + = turn right (clockwise seen from above). Low-pass filtered and acceleration-limited."
+    },
+    "fps": {
+      "type": "number",
+      "description": "Processing rate, frames per second (smoothed)."
+    },
+    "distance_raw_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "This frame's distance measurement before filtering, metres; null while COASTING."
+    },
+    "bearing_raw_deg": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "This frame's bearing measurement before filtering, degrees; null while COASTING."
+    },
+    "distance_rate_mps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Rate of change of the distance from the Kalman filter, m/s: + = the person is moving away, - = getting closer."
+    },
+    "bearing_rate_dps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "Rate of change of the bearing from the Kalman filter, deg/s: + = moving right in the image."
+    },
+    "measurement_rejected": {
+      "type": "boolean",
+      "description": "True when this frame's measurement was rejected as an outlier (e.g. a crouch or a half-hidden body); the filtered values are the prediction."
+    },
+    "gnc_valid": {
+      "type": "boolean",
+      "description": "GNC: a target is selected (detected or predicted). All gnc_* fields: Crazyflie body frame, x forward, y left (FLU), metres, radians, angles + = LEFT (counter-clockwise)."
+    },
+    "gnc_measured": {
+      "type": "boolean",
+      "description": "GNC: detected in this frame (false = predicted while coasting)."
+    },
+    "gnc_age_s": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: seconds since the last real measurement of the target."
+    },
+    "gnc_x_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: target position, forward, metres."
+    },
+    "gnc_y_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: target position, left, metres."
+    },
+    "gnc_vx_mps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: target velocity relative to the drone, forward, m/s (as observed in the body frame)."
+    },
+    "gnc_vy_mps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: target velocity relative to the drone, left, m/s."
+    },
+    "gnc_range_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: horizontal range to the target, metres."
+    },
+    "gnc_range_rate_mps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: range rate, m/s, + = moving away."
+    },
+    "gnc_yaw_rad": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: direction of the target from the body x axis, radians, + = left."
+    },
+    "gnc_yaw_rate_rps": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: rate of that direction, rad/s, + = moving left."
+    },
+    "gnc_elevation_rad": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: angle of the target box centre above the camera axis, radians."
+    },
+    "gnc_range_error_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: range minus the desired follow distance, metres; + = too far."
+    },
+    "gnc_yaw_error_rad": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: yaw error, radians; + = turn left (CCW) to centre the target."
+    },
+    "gnc_lateral_error_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: lateral error (= gnc_y_m), metres."
+    },
+    "gnc_setpoint_dx_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: body-frame move to the follow point (desired range, facing the target), forward, metres."
+    },
+    "gnc_setpoint_dy_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: same, left, metres."
+    },
+    "gnc_sigma_range_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: 1-sigma range uncertainty from the Kalman filter, metres (null with --no-smoothing)."
+    },
+    "gnc_sigma_yaw_rad": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: 1-sigma direction uncertainty, radians."
+    },
+    "gnc_sigma_x_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: 1-sigma of gnc_x_m, metres."
+    },
+    "gnc_sigma_y_m": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: 1-sigma of gnc_y_m, metres."
+    },
+    "gnc_cov_xy_m2": {
+      "type": [
+        "number",
+        "null"
+      ],
+      "description": "GNC: x-y covariance, m^2 (off-diagonal of the 2x2 position covariance)."
+    }
+  }
+}
