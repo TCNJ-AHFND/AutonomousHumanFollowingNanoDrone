@@ -1,0 +1,210 @@
+{
+ "webcam": {
+  "summaries": {
+   "range": {
+    "scenario": "range",
+    "frames": 401,
+    "target_visible_frames": 401,
+    "tracked_pct": 85.0,
+    "coasting_while_visible_pct": 13.0,
+    "searching_while_visible_pct": 2.0,
+    "wrong_target_frames": 0,
+    "false_person_frames": 0,
+    "events": {
+     "ACQUIRED": 1,
+     "LOST": 1,
+     "REACQUIRED": 1
+    },
+    "target_ids": [
+     1
+    ],
+    "distance_mae_pct": 2.14,
+    "distance_bias_pct": -1.98,
+    "distance_samples": 303,
+    "bearing_mae_deg": 0.32,
+    "zone_accuracy_pct": 100.0,
+    "reliable_flag_precision_pct": 100.0,
+    "unreliable_flag_recall_pct": 100.0,
+    "gaps": []
+   }
+  },
+  "extra": {
+   "range: by true distance (m)": [
+    {
+     "bin": "0-2",
+     "frames": 40,
+     "tracked_pct": 95.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "2-4",
+     "frames": 41,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -1.91,
+     "distance_abs_err_pct": 1.91
+    },
+    {
+     "bin": "4-6",
+     "frames": 40,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -1.54,
+     "distance_abs_err_pct": 1.54
+    },
+    {
+     "bin": "6-8",
+     "frames": 40,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -1.77,
+     "distance_abs_err_pct": 1.77
+    },
+    {
+     "bin": "8-10",
+     "frames": 39,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -2.16,
+     "distance_abs_err_pct": 2.16
+    },
+    {
+     "bin": "10-12",
+     "frames": 40,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -0.99,
+     "distance_abs_err_pct": 1.0
+    },
+    {
+     "bin": "12-14",
+     "frames": 40,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -4.26,
+     "distance_abs_err_pct": 4.26
+    },
+    {
+     "bin": "14-16",
+     "frames": 40,
+     "tracked_pct": 85.0,
+     "distance_err_pct": -2.42,
+     "distance_abs_err_pct": 2.42
+    },
+    {
+     "bin": "16-18",
+     "frames": 40,
+     "tracked_pct": 60.0,
+     "distance_err_pct": 0.35,
+     "distance_abs_err_pct": 1.59
+    },
+    {
+     "bin": "18-20",
+     "frames": 40,
+     "tracked_pct": 12.5,
+     "distance_err_pct": -4.17,
+     "distance_abs_err_pct": 4.17
+    }
+   ]
+  }
+ },
+ "nanocockpit-full": {
+  "summaries": {
+   "range": {
+    "scenario": "range",
+    "frames": 401,
+    "target_visible_frames": 401,
+    "tracked_pct": 39.2,
+    "coasting_while_visible_pct": 3.5,
+    "searching_while_visible_pct": 57.4,
+    "wrong_target_frames": 0,
+    "false_person_frames": 0,
+    "events": {
+     "ACQUIRED": 1,
+     "LOST": 1,
+     "REACQUIRED": 0
+    },
+    "target_ids": [
+     1
+    ],
+    "distance_mae_pct": 2.29,
+    "distance_bias_pct": -2.05,
+    "distance_samples": 137,
+    "bearing_mae_deg": 0.37,
+    "zone_accuracy_pct": 100.0,
+    "reliable_flag_precision_pct": 100.0,
+    "unreliable_flag_recall_pct": 100.0,
+    "gaps": []
+   }
+  },
+  "extra": {
+   "range: by true distance (m)": [
+    {
+     "bin": "0-2",
+     "frames": 40,
+     "tracked_pct": 95.0,
+     "distance_err_pct": -3.34,
+     "distance_abs_err_pct": 3.34
+    },
+    {
+     "bin": "2-4",
+     "frames": 41,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -1.78,
+     "distance_abs_err_pct": 1.88
+    },
+    {
+     "bin": "4-6",
+     "frames": 40,
+     "tracked_pct": 100.0,
+     "distance_err_pct": -1.45,
+     "distance_abs_err_pct": 1.45
+    },
+    {
+     "bin": "6-8",
+     "frames": 40,
+     "tracked_pct": 95.0,
+     "distance_err_pct": -2.37,
+     "distance_abs_err_pct": 3.13
+    },
+    {
+     "bin": "8-10",
+     "frames": 39,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "10-12",
+     "frames": 40,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "12-14",
+     "frames": 40,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "14-16",
+     "frames": 40,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "16-18",
+     "frames": 40,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    },
+    {
+     "bin": "18-20",
+     "frames": 40,
+     "tracked_pct": 0.0,
+     "distance_err_pct": null,
+     "distance_abs_err_pct": null
+    }
+   ]
+  }
+ }
+}
