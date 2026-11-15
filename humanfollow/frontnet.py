@@ -211,7 +211,9 @@ def pose_from_target_error(err, z_m: float | None = None) -> Pose | None:
 class PoseDetector:
     """Turns a pose source into detections for HumanFollowPipeline."""
     plausible_range_m = (0.3, 8.0)    # Frontnet was trained on people roughly 1-4 m away
-    min_presence = 0.5                # fine-tuned models: below this, nobody is in view
+    # Fine-tuned models' presence output, with hysteresis so it does not flicker at the threshold:
+    # a person appears above `presence_on` and disappears below `presence_off`.
+    presence_on, presence_off = 0.6, 0.4
 
     def __init__(self, hfov_deg: float, person_height_m: float = 1.7, name: str = "pose"):
         self.hfov_deg = hfov_deg
@@ -220,6 +222,7 @@ class PoseDetector:
         self.last_pose: Pose | None = None
         self.focus_crops: list = []
         self.device_name = "-"
+        self.present = False
 
     def pose(self, frame: np.ndarray) -> Pose | None:
         raise NotImplementedError
@@ -228,8 +231,10 @@ class PoseDetector:
         p = self.last_pose = self.pose(frame)
         if p is None or not (self.plausible_range_m[0] <= p.x <= self.plausible_range_m[1]):
             return []
-        if p.presence is not None and p.presence < self.min_presence:
-            return []
+        if p.presence is not None:
+            self.present = p.presence >= (self.presence_off if self.present else self.presence_on)
+            if not self.present:
+                return []
         box = pose_box(p, frame.shape[1], frame.shape[0], self.hfov_deg, self.person_height_m)
         return [] if box is None else [Detection(box, 0.9 if p.presence is None else p.presence)]
 

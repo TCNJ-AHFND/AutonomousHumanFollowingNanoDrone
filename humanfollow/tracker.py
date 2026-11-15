@@ -6,6 +6,13 @@ Handles the situations the follower runs into:
   * brief dropouts      - a lost target is kept ("COASTING") for `max_lost_s`, position predicted
   * leaving the view    - after that, its appearance is remembered for `reacquire_s`; a person
                           who reappears and looks the same gets the *same* target id back
+  * look-alike objects  - weak detections may keep a far-away person, but a target that only
+                          weak detections have kept for `max_weak_static_s` without moving is
+                          dropped (a chair or bag the target walked past, not a person)
+  * target recovery     - when the returning person is the only one in view, a looser
+                          appearance match is enough (`lone_similarity`), and a track that
+                          split off the target just before it was lost (within
+                          `split_tolerance_s`) counts as the target coming back
   * other people        - a detection that looks different (gray-level appearance) cannot take
                           over a track, so a person walking in front of the target doesn't steal
                           it; the target never switches to someone else on its own while it is
@@ -46,6 +53,8 @@ class Track:
     appearance_clean: bool = False  # learned from a view not cut off by the image edge
     box_filter: OneEuroFilter | None = field(default=None, repr=False)
     raw_box: np.ndarray | None = field(default=None, repr=False)   # last detection, unsmoothed
+    weak_since: float | None = None   # start of the current run of weak-only matches
+    weak_anchor: tuple[float, float] | None = None   # box centre when that run started
 
     @property
     def height(self) -> float:
@@ -65,12 +74,16 @@ class PersonTracker:
     def __init__(self, confirm_hits: int = 3, max_lost_s: float = 1.5, reacquire_s: float = 5.0,
                  reacquire_similarity: float = 0.6, match_similarity: float = 0.5,
                  box_min_cutoff_hz: float | None = 0.7, box_beta: float = 0.02,
-                 auto_select: bool = True):
+                 auto_select: bool = True, lone_similarity: float = 0.5,
+                 split_tolerance_s: float = 0.3, max_weak_static_s: float = 2.0):
         self.confirm_hits = confirm_hits
         self.max_lost_s = max_lost_s
         self.reacquire_s = reacquire_s
         self.reacquire_similarity = reacquire_similarity   # to give a returning person the old id
         self.match_similarity = match_similarity           # below this, frame-to-frame matches are refused
+        self.lone_similarity = lone_similarity             # re-acquire threshold when nobody else is in view
+        self.split_tolerance_s = split_tolerance_s         # a track born this soon before the loss may be it
+        self.max_weak_static_s = max_weak_static_s         # weak-only and not moving this long: not a person
         # Box smoothing (One Euro filter); box_min_cutoff_hz=None = raw boxes.
         self.box_min_cutoff_hz = box_min_cutoff_hz
         self.box_beta = box_beta
@@ -149,6 +162,7 @@ class PersonTracker:
         for aff, ti, di in pairs:
             if aff <= 0 or ti in matched_tracks or di not in unmatched:
                 continue
+            self.tracks[ti].weak_since = None
             self._apply_match(self.tracks[ti], dets[di], apps[di], clean[di], t)
             matched_tracks.add(ti)
             unmatched.discard(di)
@@ -174,7 +188,13 @@ class PersonTracker:
             for aff, ti, wi in sorted(wpairs, reverse=True):
                 if aff <= 0 or ti in matched_tracks or wi in used:
                     continue
-                self._apply_match(self.tracks[ti], weak[wi], wapps[wi], wclean[wi], t)
+                tr = self.tracks[ti]
+                if tr.weak_since is None:
+                    tr.weak_since, tr.weak_anchor = t, tr.center
+                elif t - tr.weak_since > self.max_weak_static_s and \
+                        math.dist(weak[wi].center, tr.weak_anchor) < 0.25 * tr.height:
+                    continue     # a static look-alike: let the track coast and be lost
+                self._apply_match(tr, weak[wi], wapps[wi], wclean[wi], t)
                 matched_tracks.add(ti)
                 used.add(wi)
 
@@ -241,12 +261,19 @@ class PersonTracker:
             ref = (target.id, target.appearance, target.last_seen)
         elif target is None and self._memory is not None:
             ref = self._memory
-        candidates = [] if ref is None else [
-            tr for tr in self.tracks if tr.confirmed and tr.misses == 0 and tr.id != self.target_id
-            and tr.first_seen > ref[2]]
+        visible = [tr for tr in self.tracks if tr.confirmed and tr.misses == 0 and tr.id != self.target_id]
+        if ref is None:
+            candidates, needed = [], 1.0
+        elif len(visible) == 1:
+            # The only person in view: most likely the target coming back (or the same person split
+            # into a new track). A looser appearance match is enough.
+            candidates, needed = visible, min(self.lone_similarity, self.reacquire_similarity)
+        else:
+            candidates = [tr for tr in visible if tr.first_seen > ref[2] - self.split_tolerance_s]
+            needed = self.reacquire_similarity
         if ref is not None and ref[1] is not None and candidates:
             best = max(candidates, key=lambda tr: similarity(ref[1], tr.appearance))
-            if similarity(ref[1], best.appearance) >= self.reacquire_similarity:
+            if similarity(ref[1], best.appearance) >= needed:
                 if target is not None:
                     self.tracks.remove(target)
                 best.id = ref[0]                 # keep the id stable for logging/telemetry

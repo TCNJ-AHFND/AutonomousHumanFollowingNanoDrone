@@ -5,7 +5,10 @@ PULP-Frontnet was trained on one lab's AI-deck footage. Elsewhere its estimates 
 (with this project's tracker, smoothing and GNC maths) is accurate on the same frames, so it labels
 them automatically:
   person tracked reliably   -> pose label: x, y from the GNC target error, z (head) from the box
-  nobody detected at all    -> "nobody here" label (the new presence output)
+  nobody in view            -> "nobody here" label (the new presence output): no target, no
+                               track seen this frame, and no detection scored as a person (weak
+                               hits on chairs, bags and posters are fine: they are what the
+                               network must learn to ignore)
   anything in between       -> skipped (coasting, unreliable, far away, cut off)
 Heading (phi) cannot be measured from a box, so the network is asked to keep its original heading
 estimate (distillation from the released model).
@@ -46,13 +49,14 @@ from humanfollow.frontnet import MODEL_DIR, head_z, load_network, network_input 
 from humanfollow.tracker import TrackState  # noqa: E402
 
 LABEL_RANGE_M = (0.5, 8.0)     # PULP-Frontnet's plausible range (FrontnetDetector)
+LABELS_VERSION = 2             # bump when the labelling rules change (invalidates datasets/ caches)
 
 
 # -- 1. labels from YOLO ---------------------------------------------------------------------
 
 def label_clip(path: str, args) -> dict:
     """Runs the YOLO pipeline over a clip; returns network inputs and labels (cached)."""
-    cache = ROOT / "datasets" / f"{Path(path).stem}_{args.camera or 'webcam'}.npz"
+    cache = ROOT / "datasets" / f"{Path(path).stem}_{args.camera or 'webcam'}_v{LABELS_VERSION}.npz"
     if cache.exists() and cache.stat().st_mtime > Path(path).stat().st_mtime and not args.relabel:
         return dict(np.load(cache))
     pipe = build_pipeline(args, aideck_like=args.camera == "aideck")
@@ -66,7 +70,9 @@ def label_clip(path: str, args) -> dict:
                 w, h = res.frame_size
                 pose.append((g.x_m, g.y_m, head_z(target.box, w, h, pipe.hfov_deg, g.x_m)))
                 present.append(1)
-            elif res.state == TrackState.SEARCHING and not res.detections and not res.tracks:
+            elif (res.state == TrackState.SEARCHING
+                  and not any(d.score >= args.min_score for d in res.detections)
+                  and not any(tr.misses == 0 for tr in res.tracks)):
                 pose.append((0.0, 0.0, 0.0))
                 present.append(0)
             else:

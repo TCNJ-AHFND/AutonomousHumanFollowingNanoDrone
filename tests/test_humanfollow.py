@@ -265,6 +265,31 @@ class TargetLockTest(unittest.TestCase):
         # ... until the memory expires, then the new person is picked.
         self.assertIsNotNone(self.run_frames(tr, [(b, [det(100, 100, 140, 220)])] * 3, 7.0))
 
+    def test_track_split_just_before_loss_recovers_the_target(self):
+        """The target's own detection spawns a second track in the frame it was last matched (e.g. a
+        duplicate box), then only that track continues, with someone else also in view: it is the
+        target coming back, not a stranger, so it gets the target id without waiting."""
+        tr = PersonTracker(confirm_hits=2, max_lost_s=0.5, reacquire_s=5.0)
+        a = self.scene((self.person_a, 300), (self.person_b, 550))
+        both = [det(300, 100, 340, 220), det(550, 100, 590, 220)]
+        tid = self.run_frames(tr, [(a, both)] * 3, 0.0).id
+        jumped = self.scene((self.person_a, 100), (self.person_b, 550))
+        tr.update(both + [det(100, 100, 140, 220)], self.scene((self.person_a, 300), (self.person_a, 100),
+                                                               (self.person_b, 550)), 0.3)
+        after = [det(100, 100, 140, 220), det(550, 100, 590, 220)]
+        self.run_frames(tr, [(jumped, after)] * 10, 0.4)
+        self.assertIsNotNone(tr.target)
+        self.assertEqual(tr.target.id, tid)
+        self.assertAlmostEqual(tr.target.box[0], 100, delta=5)
+        self.assertIn(tr.state, (TrackState.TRACKING,))
+
+    def test_lone_stranger_is_still_not_taken_while_target_remembered(self):
+        tr = PersonTracker(confirm_hits=2, max_lost_s=0.5, reacquire_s=5.0)
+        self.run_frames(tr, [(self.scene((self.person_a, 300)), [det(300, 100, 340, 220)])] * 3, 0.0)
+        self.run_frames(tr, [(self.scene(), [])] * 10, 0.3)
+        b = self.scene((self.person_b, 300))                       # someone else, alone, same place
+        self.assertIsNone(self.run_frames(tr, [(b, [det(300, 100, 340, 220)])] * 5, 1.3))
+
     def test_passer_by_does_not_steal_the_target(self):
         """Someone who looks different walks over the target's position: the target coasts
         instead of being handed to them, and is matched again when visible."""
