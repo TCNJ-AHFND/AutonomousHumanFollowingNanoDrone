@@ -1,6 +1,0 @@
-ultralytics>=8.3.0   # YOLO11 person detector (pulls in PyTorch, CPU-only by default)
-opencv-python>=4.8
-numpy>=1.24
-# NVIDIA GPU (much faster): replace the CPU PyTorch with a CUDA build, e.g. for driver CUDA >= 13.0:
-#   pip install --force-reinstall --no-deps torch==2.14.1 torchvision==0.29.1 --index-url https://download.pytorch.org/whl/cu130
-# cflib            # only needed when you wire the follow commands to a Crazyflie
